@@ -2,6 +2,7 @@ from google.cloud import bigquery
 from google.oauth2 import service_account
 import logging
 import json
+import re
 from mcp.server.models import InitializationOptions
 import mcp.types as types
 from mcp.server import NotificationOptions, Server
@@ -31,6 +32,37 @@ logger.addHandler(handler_file)
 logger.setLevel(logging.DEBUG)
 
 logger.info("Starting MCP BigQuery Server")
+
+# Nothing previously stopped a caller from submitting DML/DDL
+# through execute-query despite the tool description saying "SELECT query."
+_COMMENT_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+_DISALLOWED_KEYWORDS_RE = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CALL)\b",
+    re.IGNORECASE,
+)
+_IDENTIFIER_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+def _validate_select_only(query: str) -> None:
+    """Reject anything but a single SELECT/WITH query. Strips comments first
+    so `-- comment\nDELETE ...` can't slip a DML statement past a naive
+    first-token check, and scans the whole query (not just the first token)
+    to catch statement-stacking like `SELECT 1; DROP TABLE t`."""
+    cleaned = _COMMENT_RE.sub(" ", query).strip()
+    if not re.match(r"^(SELECT|WITH)\b", cleaned, re.IGNORECASE):
+        raise ValueError("Only SELECT queries are permitted")
+    if _DISALLOWED_KEYWORDS_RE.search(cleaned):
+        raise ValueError("Only SELECT queries are permitted")
+    semi = cleaned.find(";")
+    if semi != -1 and cleaned[semi + 1:].strip():
+        raise ValueError("Only SELECT queries are permitted")
+
+
+def _validate_identifier(value: str, label: str) -> None:
+    for part in value.split("."):
+        if not _IDENTIFIER_RE.match(part):
+            raise ValueError(f"Invalid {label}: {value}")
+
 
 class BigQueryDatabase:
     def __init__(self, project: str, location: str, key_file: Optional[str], credentials_json: Optional[str], datasets_filter: list[str]):
@@ -77,6 +109,7 @@ class BigQueryDatabase:
     def execute_query(self, query: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """Execute a SQL query and return results as a list of dictionaries"""
         logger.debug(f"Executing query: {query}")
+        _validate_select_only(query)
         try:
             if params:
                 job = self.client.query(query, job_config=bigquery.QueryJobConfig(query_parameters=params))
@@ -122,6 +155,8 @@ class BigQueryDatabase:
 
         dataset_id = ".".join(parts[:-1])
         table_id = parts[-1]
+        _validate_identifier(dataset_id, "dataset_id")
+        _validate_identifier(table_id, "table_id")
 
         query = f"""
             SELECT ddl
@@ -197,6 +232,8 @@ def create_server(project: str, location: str, key_file: Optional[str], credenti
                 return [types.TextContent(type="text", text=str(results))]
 
             if name == "execute-query":
+                if not arguments or "query" not in arguments:
+                    raise ValueError("Missing query argument")
                 results = db.execute_query(arguments["query"])
                 return [types.TextContent(type="text", text=str(results))]
 
