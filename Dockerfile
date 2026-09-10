@@ -5,6 +5,11 @@ FROM ghcr.io/astral-sh/uv:python3.13-alpine AS uv
 # Set working directory
 WORKDIR /app
 
+# grpcio (pulled in via google-cloud-bigquery) has no prebuilt musllinux/aarch64
+# wheel for this Python version, so uv falls back to building it from source,
+# which needs a C/C++ toolchain that the base uv image doesn't include.
+RUN apk add --no-cache build-base linux-headers
+
 # Enable bytecode compilation
 ENV UV_COMPILE_BYTECODE=1
 
