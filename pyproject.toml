@@ -20,3 +20,10 @@ build-backend = "hatchling.build"
 
 [project.scripts]
 mcp-server-bigquery = "mcp_server_bigquery:main"
+
+[tool.uv]
+# Security floors for transitive dependencies (HIGH/CRITICAL CVEs in older releases).
+constraint-dependencies = [
+    "anyio>=4.14.2",
+    "cryptography>=50.0.0",
+]

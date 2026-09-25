@@ -27,8 +27,14 @@ RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.13-alpine
 
-# Upgrade system packages to fix known vulnerabilities (e.g., zlib CVE)
-RUN apk upgrade --no-cache
+# Upgrade system packages to fix known vulnerabilities (e.g., zlib CVE), and drop
+# pip/setuptools/wheel from the system interpreter: the app runs from /app/.venv,
+# and pip's vendored msgpack/setuptools(pkg_resources) are flagged HIGH by scanners.
+# libstdc++: on arm64 grpcio is built from source in the uv stage (no musllinux
+# aarch64 wheel) and links it dynamically; without it `import grpc` fails there.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache libstdc++ \
+    && (python -m pip uninstall -y setuptools wheel pip || true)
 
 # Set working directory
 WORKDIR /app
